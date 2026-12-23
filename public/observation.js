@@ -50,95 +50,150 @@
     document.getElementById('pds-account').after(panel);
 
     const start = document.getElementById('observation-start');
-    start.value = seoulDate(Date.now());
+    const status = document.getElementById('observation-status');
+    const rows = document.getElementById('observation-rows');
+    const totalLabel = document.getElementById('observation-total');
+    const averageLabel = document.getElementById('observation-average');
+    const comparisonLabel = document.getElementById('observation-comparison');
+
+    let latestData = null;
+    let requestVersion = 0;
+    let storageKey = null;
+
+    function clearSummary(message) {
+      rows.replaceChildren();
+      totalLabel.textContent = '';
+      averageLabel.textContent = '';
+      comparisonLabel.textContent = '';
+      status.textContent = message;
+    }
+
+    function validDate(value) {
+      return /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+        Number.isFinite(Date.parse(value + 'T00:00:00Z'));
+    }
+
+    function render(data) {
+      const observed = new Set();
+      const completed = new Map();
+      const today = seoulDate(Date.now());
+
+      for (const log of data.execution_logs ?? []) {
+        if (!log.ended_at) continue;
+        const day = seoulDate(log.ended_at);
+        if (day && day <= today) observed.add(day);
+      }
+
+      for (const event of data.completion_events ?? []) {
+        if (!event.completed_at || !event.task_id) continue;
+        const day = seoulDate(event.completed_at);
+        if (!day || day > today) continue;
+
+        observed.add(day);
+        if (!completed.has(day)) completed.set(day, new Set());
+        completed.get(day).add(event.task_id);
+      }
+
+      if (!validDate(start.value)) {
+        clearSummary('관찰 시작일을 선택해 주세요.');
+        return;
+      }
+
+      const selectedDate = start.value;
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, selectedDate);
+        } catch {}
+      }
+
+      rows.replaceChildren();
+      const values = [];
+
+      for (let i = 0; i < 5; i++) {
+        const day = addDays(selectedDate, i);
+        const value = observed.has(day)
+          ? (completed.get(day)?.size ?? 0)
+          : null;
+        values.push(value);
+
+        const row = document.createElement('tr');
+        for (const text of [
+          `${i + 1}일차`,
+          day,
+          value === null ? '미기록' : `${value}개`
+        ]) {
+          const cell = document.createElement('td');
+          cell.textContent = text;
+          cell.style.padding = '8px';
+          row.appendChild(cell);
+        }
+        rows.appendChild(row);
+      }
+
+      function average(list) {
+        const valid = list.filter(v => v !== null);
+        return valid.length
+          ? (valid.reduce((sum, v) => sum + v, 0) / valid.length).toFixed(2) + '개'
+          : '-';
+      }
+
+      const total = values.reduce((sum, v) => sum + (v ?? 0), 0);
+      totalLabel.textContent = `합계: ${total}개`;
+      averageLabel.textContent = `일평균: ${average(values)}`;
+      comparisonLabel.textContent = `변경 전 평균: ${average(values.slice(0, 2))} / 변경 후 평균: ${average(values.slice(2))}`;
+      status.textContent = `집계 완료 (${selectedDate} ~ ${addDays(selectedDate, 4)})`;
+    }
 
     async function refresh() {
-      const status = document.getElementById('observation-status');
+      const version = ++requestVersion;
+      status.textContent = '집계 중...';
 
       try {
-        if (!start.value) throw new Error('Invalid date');
-
         const response = await fetch('/api/export', { cache: 'no-store' });
-
         if (!response.ok) throw new Error('Export failed');
-
         const data = await response.json();
-        const observed = new Set();
-        const completed = new Map();
-        const today = seoulDate(Date.now());
 
-        for (const log of data.execution_logs ?? []) {
-          const day = seoulDate(log.ended_at);
-          if (day && day <= today) observed.add(day);
-        }
+        if (version !== requestVersion) return;
 
-        for (const event of data.completion_events ?? []) {
-          const day = seoulDate(event.completed_at);
-          if (!day || day > today) continue;
+        if (!latestData) {
+          const ownerId = data.plans?.[0]?.owner_id;
+          storageKey = ownerId ? 'pds:observation-start:' + ownerId : null;
 
-          observed.add(day);
+          if (!validDate(start.value)) {
+            let savedDate = null;
+            if (storageKey) {
+              try {
+                savedDate = localStorage.getItem(storageKey);
+              } catch {}
+            }
 
-          if (!completed.has(day)) {
-            completed.set(day, new Set());
+            const today = seoulDate(Date.now());
+            const recordedDates = [
+              ...(data.execution_logs ?? []).map(log => log.ended_at),
+              ...(data.completion_events ?? []).map(event => event.completed_at)
+            ].filter(Boolean).map(seoulDate)
+              .filter(day => day && day <= today).sort();
+
+            start.value = validDate(savedDate ?? '')
+              ? savedDate
+              : (recordedDates[0] ?? today);
           }
-
-          completed.get(day).add(event.task_id);
         }
 
-        const rows = document.getElementById('observation-rows');
-        rows.replaceChildren();
-
-        const values = [];
-
-        for (let i = 0; i < 5; i++) {
-          const day = addDays(start.value, i);
-          const value = observed.has(day)
-            ? (completed.get(day)?.size ?? 0)
-            : null;
-
-          values.push(value);
-
-          const row = document.createElement('tr');
-
-          for (const text of [
-            `${i + 1}일차`,
-            day,
-            value === null ? '미기록' : `${value}개`
-          ]) {
-            const cell = document.createElement('td');
-            cell.textContent = text;
-            cell.style.padding = '8px';
-            row.appendChild(cell);
-          }
-
-          rows.appendChild(row);
-        }
-
-        function average(list) {
-          const valid = list.filter(v => v !== null);
-
-          return valid.length
-            ? (valid.reduce((sum, v) => sum + v, 0) / valid.length).toFixed(2)
-            : '-';
-        }
-
-        const total = values.reduce((sum, v) => sum + (v ?? 0), 0);
-
-        document.getElementById('observation-total').textContent =
-          `합계: ${total}개`;
-
-        document.getElementById('observation-average').textContent =
-          `일평균: ${average(values)}개`;
-
-        document.getElementById('observation-comparison').textContent =
-          `변경 전 평균: ${average(values.slice(0, 2))}개 / 변경 후 평균: ${average(values.slice(2))}개`;
-
-        status.textContent = '집계 완료';
-
+        latestData = data;
+        render(data);
       } catch {
-        status.textContent = '집계에 실패했습니다.';
+        if (version === requestVersion) {
+          clearSummary('집계에 실패했습니다. 다시 시도해 주세요.');
+        }
       }
     }
+
+    start.addEventListener('input', () => {
+      if (latestData) render(latestData);
+    });
+
+    start.addEventListener('change', refresh);
 
     document.getElementById('observation-refresh')
       .addEventListener('click', refresh);

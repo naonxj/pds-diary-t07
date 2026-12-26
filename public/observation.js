@@ -109,17 +109,22 @@
       rows.replaceChildren();
       const values = [];
 
+      const observationDates = [...observed]
+      .filter(day => day >= selectedDate)
+      .sort()
+      .slice(0, 5);
+
       for (let i = 0; i < 5; i++) {
-        const day = addDays(selectedDate, i);
-        const value = observed.has(day)
-          ? (completed.get(day)?.size ?? 0)
-          : null;
+      const day = observationDates[i] ?? null;
+      const value = day === null
+        ? null
+        : (completed.get(day)?.size ?? 0);
         values.push(value);
 
         const row = document.createElement('tr');
         for (const text of [
           `${i + 1}일차`,
-          day,
+          day ?? '-',
           value === null ? '미기록' : `${value}개`
         ]) {
           const cell = document.createElement('td');
@@ -141,7 +146,29 @@
       totalLabel.textContent = `합계: ${total}개`;
       averageLabel.textContent = `일평균: ${average(values)}`;
       comparisonLabel.textContent = `변경 전 평균: ${average(values.slice(0, 2))} / 변경 후 평균: ${average(values.slice(2))}`;
-      status.textContent = `집계 완료 (${selectedDate} ~ ${addDays(selectedDate, 4)})`;
+      const missingRanges = [];
+let expected = selectedDate;
+
+for (const day of observationDates) {
+  if (expected < day) {
+    const lastMissing = addDays(day, -1);
+    missingRanges.push(
+      expected === lastMissing
+        ? expected
+        : `${expected} ~ ${lastMissing}`
+    );
+  }
+  expected = addDays(day, 1);
+}
+
+const lastDate = observationDates.at(-1) ?? selectedDate;
+
+status.textContent =
+  `집계 완료 (${selectedDate} ~ ${lastDate})` +
+  ` / 실제 관찰: ${observationDates.length}일` +
+  (missingRanges.length
+    ? ` / 관찰 누락: ${missingRanges.join(', ')}`
+    : '');
     }
 
     async function refresh() {
